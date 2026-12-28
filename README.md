@@ -8,6 +8,6 @@ GitHub usa estos defaults en los repositorios de la organización que no tienen 
 
 ## Contribuir
 
-Este repo no contiene una aplicación ni requiere un entorno para levantar. Los cambios se trabajan en ramas `issue/<n>` desde `dev`, se validan y se proponen mediante un PR a `dev`. Los cambios que llegan a `master` quedan activos para la organización.
+Este repo no contiene una aplicación. Para trabajar con Copilot y las skills del plugin, abrilo en el devcontainer con **Dev Containers: Reopen in Container**; necesita la variable `GITHUB_PERSONAL_ACCESS_TOKEN` en Windows. Los cambios se trabajan en ramas `issue/<n>` desde `dev`, se validan y se proponen mediante un PR a `dev`. Los cambios que llegan a `master` quedan activos para la organización.
 
 Para las convenciones y validaciones, consultá [AGENTS.md](AGENTS.md).

@@ -16,7 +16,15 @@ Referencia: [Creating a default community health file](https://docs.github.com/e
 
 ## Entorno
 
-No hay aplicación, entorno de ejecución ni contenedor que levantar. Los cambios se limitan a la configuración y documentación de GitHub.
+No hay aplicación ni entorno de ejecución. Los cambios se limitan a la configuración y documentación de GitHub.
+
+Se trabaja en el devcontainer liviano de `.devcontainer/`, que:
+
+- pasa el token de GitHub al MCP `datoscohen-github` del plugin (`AGENTTOOLKIT_GITHUB_PAT`, tomado de `GITHUB_PERSONAL_ACCESS_TOKEN` de Windows);
+- activa la telemetría de Copilot de la que sale el consumo de IA de cada issue;
+- trae Python con PyYAML para validar los YAML.
+
+El devcontainer aplica solo a este repo: no es un *community health file* y no se propaga a la organización.
 
 ## Flujo Git
 
@@ -52,7 +60,12 @@ Las carpetas `.github/instructions/`, `.github/prompts/`, `.github/agents/` y `.
 
 No hay linter ni CI todavía. Antes de proponer un cambio:
 
-1. Verificá que el YAML parsee (cualquier parser local sirve).
+1. Verificá que el YAML parsee. En el devcontainer:
+
+   ```bash
+   python3 -c "import sys, yaml; [yaml.safe_load(open(f, encoding='utf-8')) for f in sys.argv[1:]]; print('YAML OK')" $(git ls-files '*.yml')
+   ```
+
 2. Revisá el esquema contra [Syntax for issue forms](https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/syntax-for-issue-forms) y [Common validation errors](https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/common-validation-errors-when-creating-issue-forms).
 3. Recordá que GitHub muestra los errores de validación de los issue forms como un banner en la pestaña **Issues**, no en el PR.
 
