@@ -20,6 +20,7 @@ No hay aplicación ni entorno de ejecución. Los cambios se limitan a la configu
 
 Se trabaja en el devcontainer liviano de `.devcontainer/`, que:
 
+- registra la carpeta de trabajo en `safe.directory` de Git para el usuario del contenedor, sin dar confianza a otros repos;
 - pasa el token de GitHub al MCP `datoscohen-github` del plugin (`AGENTTOOLKIT_GITHUB_PAT`, tomado de `GITHUB_PERSONAL_ACCESS_TOKEN` de Windows);
 - activa la telemetría de Copilot de la que sale el consumo de IA de cada issue;
 - trae Python con PyYAML para validar los YAML.
@@ -74,3 +75,5 @@ Para trabajar sobre `.github/ISSUE_TEMPLATE/**` seguí también [issue-forms.ins
 ## Skills del plugin
 
 Usá las skills del plugin para crear, trabajar y cerrar issues. Las instrucciones específicas de este repo están en [repo.instructions.md](.github/instructions/repo.instructions.md).
+
+Consultá el [índice de decisiones](docs/decisiones/README.md) para conocer los motivos de las decisiones del repo.

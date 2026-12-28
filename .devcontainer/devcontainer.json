@@ -12,7 +12,7 @@
     "COPILOT_OTEL_FILE_EXPORTER_PATH": "/tmp/copilot-agenthost-otel.jsonl",
     "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT": "false"
   },
-  "postCreateCommand": "pip install --user --no-cache-dir pyyaml==6.0.5",
+  "postCreateCommand": "git config --global --fixed-value --replace-all safe.directory \"$PWD\" \"$PWD\" && pip install --user --no-cache-dir pyyaml==6.0.5",
   "customizations": {
     "vscode": {
       "extensions": [
