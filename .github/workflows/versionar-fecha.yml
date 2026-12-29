@@ -1,0 +1,117 @@
+name: Versionar por fecha
+
+on:
+  workflow_call:
+    inputs:
+      prefijo:
+        description: Prefijo del tag antes de la fecha.
+        type: string
+        default: prod
+      notas:
+        description: Notas adicionales de la release en Markdown.
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: versionado-${{ github.repository }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  publicar:
+    name: Publicar el registro por fecha
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Crear el tag y publicar la release
+        shell: bash
+        env:
+          PREFIJO: ${{ inputs.prefijo }}
+          NOTAS: ${{ inputs.notas }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$GITHUB_REF" != refs/heads/master ||
+                ( "$GITHUB_EVENT_NAME" != push && "$GITHUB_EVENT_NAME" != workflow_dispatch ) ]]; then
+            echo "::error::Versioná desde un push o una ejecución manual en master."
+            exit 1
+          fi
+          fecha=$(TZ=America/Argentina/Buenos_Aires date +%F)
+          # Buscá por run incluso si un reintento cambia el prefijo o cae otro día.
+          marca="Run de versionado: $GITHUB_RUN_ID"
+          refs='refs/tags/*'
+          refs_remotas=$(git ls-remote --tags --refs origin "$refs")
+          if [[ -n "$refs_remotas" ]]; then
+            git fetch --no-tags --depth=1 --filter=tree:0 origin "$refs:$refs"
+          fi
+          tags=$(git for-each-ref --sort=-version:refname \
+            --format='%(refname:strip=2)%09%(objecttype)%09%(contents:subject)' "$refs")
+          tag=''
+          ultimo=0
+          while IFS=$'\t' read -r nombre tipo anotacion; do
+            [[ "$nombre" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*-[0-9]{4}-[0-9]{2}-[0-9]{2}\.([1-9][0-9]*)$ ]] || continue
+            if [[ "$nombre" == "$PREFIJO-$fecha."* && "$ultimo" == 0 ]]; then
+              ultimo=${BASH_REMATCH[1]}
+            fi
+            if [[ "$tipo" == tag && "$anotacion" == "$marca" ]]; then
+              if [[ -n "$tag" ]]; then
+                echo "::error::Hay más de un tag asociado a este run."
+                exit 1
+              fi
+              tag=$nombre
+            fi
+          done <<< "$tags"
+
+          if [[ -z "$tag" ]]; then
+            if [[ ! "$PREFIJO" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]]; then
+              echo "::error::El prefijo debe empezar con una letra o un número, y solo admite letras ASCII, números, guiones y guiones bajos."
+              exit 1
+            fi
+            if (( ${#ultimo} > 18 )); then
+              echo "::error::El correlativo del último tag del día es demasiado grande."
+              exit 1
+            fi
+            tag="$PREFIJO-$fecha.$((ultimo + 1))"
+            git -c user.name='github-actions[bot]' \
+                -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                tag -a -m "$marca" "$tag" "$GITHUB_SHA"
+            git push origin "refs/tags/$tag:refs/tags/$tag"
+          elif [[ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$GITHUB_SHA" ]]; then
+            echo "::error::El tag $tag asociado a este run apunta a otro commit."
+            exit 1
+          fi
+
+          if respuesta=$(gh api --include --silent "repos/$GITHUB_REPOSITORY/releases/tags/$tag" 2>&1); then
+            echo "La release $tag ya existe. No se volvió a publicar."
+            exit 0
+          fi
+          estado=${respuesta%%$'\n'*}
+          if [[ ! "$estado" =~ ^HTTP/[^[:space:]]+[[:space:]]404([[:space:]]|$) ]]; then
+            echo "::error::No se pudo consultar la release $tag: $estado"
+            exit 1
+          fi
+
+          pr=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" |
+            jq -rs --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              map(.[]) | map(select(.base.ref == "master" and .base.repo.full_name == $repo
+                and .merged_at != null and .merge_commit_sha == $sha))
+              | max_by(.merged_at, .number) // empty | "[#\(.number)](\(.html_url))"
+            ')
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          {
+            printf '**Commit:** [`%s`](%s/commit/%s)\n' "${GITHUB_SHA:0:7}" "$url" "$GITHUB_SHA"
+            printf '**PR:** %s\n' "${pr:-sin PR (push directo)}"
+            printf '**Run:** [#%s](%s/actions/runs/%s)\n' "$GITHUB_RUN_NUMBER" "$url" "$GITHUB_RUN_ID"
+            if [[ -n "$NOTAS" ]]; then
+              printf '\n%s\n' "$NOTAS"
+            fi
+          } | gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$tag" --notes-file -
