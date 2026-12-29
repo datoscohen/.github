@@ -53,7 +53,7 @@ El workflow instala sus propias dependencias (`styler` 1.10.2, `roxygen2` 7.2.3,
 | `.R` renombrado | Lo revisa con la ruta nueva |
 | `.R` borrado | Lo omite |
 | PR sin archivos R | Termina en verde, sin instalar R, con el resumen `No hay archivos R ni Rmd cambiados.` |
-| Symlink, archivo no UTF-8 o con bytes nulos | Error bloqueante para ese archivo |
+| Symlink, archivo no UTF-8, con bytes nulos o con una ruta que no es UTF-8 | Error bloqueante para ese archivo; los demás se revisan igual |
 
 Los cambios se calculan contra el punto donde la rama salió de la base (`merge-base`), así que no
 cuentan los commits que entraron a `dev` después.
@@ -153,5 +153,6 @@ R/module_abm_sgrs.r:12: Llamada a dbGetQuery en una pantalla.
 | `No cumple custom_style.` | El archivo, incluidas sus líneas viejas, no cumple el estilo | Aplicar el diff del log |
 | `No es un archivo regular.` | El `.R` es un symlink | Reemplazarlo por el archivo real |
 | `El archivo no es UTF-8 válido.` | Codificación latin1 u otra | Guardarlo como UTF-8 |
+| `La ruta del archivo no es UTF-8 válido.` | El nombre del archivo tiene caracteres en otra codificación | Renombrarlo con un nombre UTF-8 |
 | `No se pudo iniciar el chequeo.` | Falló la instalación de R o de las dependencias | Revisar los pasos previos del log |
 | El check queda `Expected` sin correr | El llamador tiene `paths:` o otro nombre de job | Sacar `paths:` y revisar el nombre del check obligatorio |

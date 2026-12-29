@@ -69,18 +69,23 @@ jobs:
           with (carpeta / "archivos.tsv").open("w", encoding="utf-8", newline="") as manifiesto:
               filas = csv.writer(manifiesto, delimiter="\t", quoting=csv.QUOTE_ALL)
               for estado in filter(None, cambios):
-                  anterior = next(cambios).decode("utf-8")
-                  ruta = next(cambios).decode("utf-8") if estado.startswith(b"R") else anterior
-                  if Path(ruta).suffix.lower() not in {".r", ".rmd"}:
+                  anterior = next(cambios)
+                  ruta_bytes = next(cambios) if estado.startswith(b"R") else anterior
+                  if os.path.splitext(ruta_bytes)[1].lower() not in {b".r", b".rmd"}:
                       continue
                   cantidad += 1
+                  ruta = ruta_bytes.decode("utf-8", "replace")
                   pantalla = any(fnmatch.fnmatchcase(ruta.casefold(), glob) for glob in globs)
-                  archivo = Path(ruta)
+                  archivo = Path(os.fsdecode(ruta_bytes))
                   error = ""
                   rangos = []
-                  if archivo.is_symlink() or not archivo.is_file():
+                  try:
+                      ruta_bytes.decode("utf-8")
+                  except UnicodeDecodeError:
+                      error = "La ruta del archivo no es UTF-8 válido."
+                  if not error and (archivo.is_symlink() or not archivo.is_file()):
                       error = "No es un archivo regular."
-                  else:
+                  if not error:
                       contenido = archivo.read_bytes()
                       try:
                           contenido.decode("utf-8")
@@ -92,9 +97,10 @@ jobs:
                           (carpeta / str(cantidad)).write_bytes(contenido)
                           if estado == b"A":
                               rangos = [(1, contenido.count(b"\n") + 1)]
-                          elif ruta != anterior or estado in (b"M", b"T"):
+                          elif ruta_bytes != anterior or estado in (b"M", b"T"):
                               diff = git("diff", "--no-ext-diff", "--no-textconv", "--no-color",
-                                         "--text", "-U0", f"{base}:{anterior}", f"{head}:{ruta}", "--")
+                                         "--text", "-U0", base.encode() + b":" + anterior,
+                                         head.encode() + b":" + ruta_bytes, "--")
                               for inicio, largo in re.findall(rb"(?m)^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", diff):
                                   if largo != b"0":
                                       rangos.append((int(inicio), int(largo or b"1")))
@@ -211,7 +217,13 @@ jobs:
                                if (!is.na(linea)) paste0(",line=", linea),
                                "::", escapar(mensaje))
             cat(anotacion, "\n", sep = "")
-            if (length(detalle)) cat(paste0("  ", detalle), sep = "\n")
+            if (length(detalle)) {
+              # El detalle viene del PR: se apaga la interpretación de comandos del runner.
+              token <- paste(sample(c(letters, 0:9), 32L, replace = TRUE), collapse = "")
+              cat("::stop-commands::", token, "\n", sep = "")
+              cat(paste0("  ", detalle), sep = "\n")
+              cat("::", token, "::\n", sep = "")
+            }
             cat("<pre>", html(paste0(ubicacion, ": ", mensaje)),
                 if (length(detalle)) paste0("\n", paste(html(detalle), collapse = "\n")),
                 "</pre>\n\n", sep = "", file = resumen, append = TRUE)
@@ -220,6 +232,7 @@ jobs:
           grupos_r <- function(lineas) {
             inicio <- 0L
             cerca <- ""
+            sangria <- ""
             es_r <- FALSE
             grupos <- list()
             prefijos <- sub("^((?:[ \t]*>[ \t]?)*)[^\\n]*$", "\\1", lineas, perl = TRUE)
@@ -228,7 +241,7 @@ jobs:
               if (es_r && fin > inicio) {
                 grupos[[length(grupos) + 1L]] <<- list(
                   filas = seq.int(inicio + 1L, fin), prefijo = prefijos[[inicio]],
-                  comillas = profundidad[[inicio]]
+                  comillas = profundidad[[inicio]], sangria = sangria
                 )
               }
             }
@@ -237,13 +250,15 @@ jobs:
                 agregar(i - 1L)
                 cerca <- ""
               }
-              texto <- trimws(substring(lineas[[i]], nchar(prefijos[[i]]) + 1L))
+              resto <- substring(lineas[[i]], nchar(prefijos[[i]]) + 1L)
+              texto <- trimws(resto)
               if (!nzchar(cerca)) {
                 cerca <- regmatches(texto, regexpr("^(`{3,}|~{3,})", texto))
                 if (!length(cerca)) {
                   cerca <- ""
                   next
                 }
+                sangria <- regmatches(resto, regexpr("^[ \t]*", resto))
                 encabezado <- trimws(substring(texto, nchar(cerca) + 1L))
                 es_r <- grepl("^\\{r([[:space:],}]|$)", encabezado)
                 inicio <- i
@@ -317,13 +332,16 @@ jobs:
             grupos <- if (grepl("\\.rmd$", ruta, ignore.case = TRUE)) {
               grupos_r(lineas)
             } else {
-              list(list(filas = seq_along(lineas), prefijo = "", comillas = 0L))
+              list(list(filas = seq_along(lineas), prefijo = "", comillas = 0L, sangria = ""))
             }
             codigo_grupo <- function(grupo) {
               codigo <- lineas[grupo$filas]
               if (grupo$comillas > 0L) {
                 codigo <- sub(paste0("^(?:[ \t]*>[ \t]?){", grupo$comillas, "}"), "", codigo, perl = TRUE)
               }
+              # Como knitr, se quita la sangría de la cerca, por ejemplo dentro de una lista.
+              sangrado <- startsWith(codigo, grupo$sangria)
+              codigo[sangrado] <- substring(codigo[sangrado], nchar(grupo$sangria) + 1L)
               codigo
             }
             cambios <- vector("list", length(grupos))
@@ -360,7 +378,10 @@ jobs:
               codigo <- codigo_grupo(grupo)
               # El procesamiento de ejemplos roxygen puede cargar código.
               estilo <- as.character(style_text(codigo, transformers = custom_style, include_roxygen_examples = FALSE))
-              if (!identical(codigo, estilo)) cambios[i] <- list(paste0(grupo$prefijo, estilo, recycle0 = TRUE))
+              if (!identical(codigo, estilo)) {
+                cambios[i] <- list(ifelse(nzchar(estilo), paste0(grupo$prefijo, grupo$sangria, estilo),
+                                          sub("[ \t]+$", "", grupo$prefijo)))
+              }
             }
             if (any(!vapply(cambios, is.null, logical(1)))) {
               despues <- lineas
