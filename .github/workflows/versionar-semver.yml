@@ -1,0 +1,85 @@
+name: Versionar con SemVer
+
+on:
+  workflow_call:
+    inputs:
+      archivo_version:
+        description: Archivo del repo llamador con el campo Version.
+        type: string
+        default: DESCRIPTION
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: versionado-${{ github.repository }}
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  publicar:
+    name: Publicar la versión
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Crear el tag y publicar la release
+        shell: bash
+        env:
+          ARCHIVO_VERSION: ${{ inputs.archivo_version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$GITHUB_REF" != refs/heads/master ||
+                ( "$GITHUB_EVENT_NAME" != push && "$GITHUB_EVENT_NAME" != workflow_dispatch ) ]]; then
+            echo "::error::Versioná desde un push o una ejecución manual en master."
+            exit 1
+          fi
+
+          if ! contenido=$(git cat-file blob "$GITHUB_SHA:$ARCHIVO_VERSION"); then
+            echo "::error::No se pudo leer el archivo de versión en el commit de esta corrida."
+            exit 1
+          fi
+          if ! tag=$(awk '
+            /^Version:/ {
+              sub(/^Version:[[:space:]]*/, "")
+              sub(/[[:space:]]*$/, "")
+              version = $0
+              campos++
+            }
+            END { if (campos != 1) exit 1; print version }
+          ' <<< "$contenido") || [[ ! "$tag" =~ ^[0-9]+(\.[0-9]+){2,3}$ ]]; then
+            echo "::error::El archivo de versión debe contener un único campo Version: con formato X.Y.Z o X.Y.Z.W."
+            exit 1
+          fi
+
+          ref="refs/tags/$tag"
+          refs=$(git ls-remote --tags origin "$ref" "$ref^{}")
+          destino=$(awk -v ref="$ref" '
+            $2 == ref { directo = $1 }
+            $2 == ref "^{}" { anotado = $1 }
+            END { print anotado != "" ? anotado : directo }
+          ' <<< "$refs")
+          if [[ -z "$destino" ]]; then
+            git push origin "$GITHUB_SHA:$ref"
+          elif [[ "$destino" != "$GITHUB_SHA" ]]; then
+            echo "::error::No se subió la versión: el tag $tag ya apunta a otro commit. Actualizá Version antes de volver a publicar."
+            exit 1
+          fi
+
+          if respuesta=$(gh api --include --silent "repos/$GITHUB_REPOSITORY/releases/tags/$tag" 2>&1); then
+            echo "La release $tag ya existe. No se volvió a publicar."
+            exit 0
+          fi
+          estado=${respuesta%%$'\n'*}
+          if [[ ! "$estado" =~ ^HTTP/[^[:space:]]+[[:space:]]404([[:space:]]|$) ]]; then
+            echo "::error::No se pudo consultar la release $tag: $estado"
+            exit 1
+          fi
+
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$tag" --generate-notes
