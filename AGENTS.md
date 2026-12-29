@@ -56,6 +56,7 @@ Las carpetas `.github/instructions/`, `.github/prompts/`, `.github/agents/` y `.
 - **Extensión YAML**: siempre `.yml`, nunca `.yaml`.
 - **Labels**: un label referenciado en un template solo se aplica si **ya existe** tanto en este repo como en el repo destino. Antes de agregar un label a un template, verificá que exista o pedí que se cree.
 - **Cambios acotados**: un PR = un cambio de parametría. Evitá tocar varios templates a la vez.
+- **Documentación de workflows**: cada workflow reutilizable tiene su archivo en `docs/workflows/<nombre>.md`, listado en el [índice](docs/workflows/README.md). Si un PR cambia o agrega un workflow, actualiza su documentación en el mismo PR.
 
 ## Validación
 
@@ -71,6 +72,8 @@ No hay linter ni CI todavía. Antes de proponer un cambio:
 3. Recordá que GitHub muestra los errores de validación de los issue forms como un banner en la pestaña **Issues**, no en el PR.
 
 Para trabajar sobre `.github/ISSUE_TEMPLATE/**` seguí también [issue-forms.instructions.md](.github/instructions/issue-forms.instructions.md).
+
+Para el [chequeo reutilizable de R](.github/workflows/chequeo-r-en-pr.yml), validá también los resultados en GitHub Actions desde un PR de prueba de un repo consumidor. Su [documentación](docs/workflows/chequeo-r-en-pr.md) tiene el llamador sin filtros de rutas, los inputs, el nombre exacto del check y qué bloquea o avisa.
 
 ## Skills del plugin
 

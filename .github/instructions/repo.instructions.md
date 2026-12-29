@@ -30,7 +30,7 @@ description: 'Datos propios de .github para las skills comunes: repo, rama, ento
 ## Documentación
 
 - Actualizar `README.md` y `AGENTS.md` cuando cambien el flujo o las convenciones del repo.
-- La documentación funcional en `docs/` queda para un issue separado.
+- La documentación de cada workflow reutilizable va en `docs/workflows/<nombre>.md` y se actualiza en el mismo PR que cambia el workflow.
 
 ## Contexto técnico
 
