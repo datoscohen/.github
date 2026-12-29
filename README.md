@@ -6,6 +6,33 @@ Este repositorio público mantiene los archivos de salud de proyecto por defecto
 
 GitHub usa estos defaults en los repositorios de la organización que no tienen su propio archivo del mismo tipo. Los issue templates son todo-o-nada: cualquier template propio reemplaza el conjunto completo de defaults. Además, aloja workflows reutilizables de GitHub Actions en `.github/workflows/` para automatizaciones comunes de la organización.
 
+## Chequear archivos R en un PR
+
+Llamá al [workflow reutilizable](.github/workflows/chequeo-r-en-pr.yml) desde un `pull_request` a `dev`. No uses filtros `paths:`: el check debe correr aun si el PR no toca archivos R, para que no quede pendiente al marcarlo como obligatorio. Usa el `GITHUB_TOKEN` del llamador con `contents: read`, sin pasar secretos.
+
+```yaml
+name: Calidad R
+on:
+  pull_request:
+    branches: [dev]
+permissions:
+  contents: read
+jobs:
+  chequeo-r:
+    name: Calidad R
+    uses: datoscohen/.github/.github/workflows/chequeo-r-en-pr.yml@master
+    with:
+      rutas_pantallas: R/module_*.R,R/modulo_*.R
+```
+
+Con este llamador, el check que tenés que seleccionar como obligatorio en `dev` se llama **`Calidad R / Chequeo R`**. El primer nombre es el del job llamador; el segundo es fijo. `version_r` es opcional, por defecto `4.6.0`. El workflow instala `styler` 1.10.2 y sus dependencias de chequeo sin restaurar `renv`. `rutas_pantallas` acepta globs separados por coma, relativos a la raíz del repo y sin distinguir mayúsculas. Si lo omitís o dejás vacío, no se hace el aviso de pantallas.
+
+- **Bloquea** si falla el parseo o el estilo `custom_style` del archivo cambiado completo, incluidas las líneas viejas. En `.Rmd` revisa los chunks `{r}`. No ejecuta el código del PR ni procesa los ejemplos roxygen como código. Si el problema es de estilo, el log muestra el diff para corregirlo.
+- **Avisa sin bloquear** si una llamada a `glue`, `paste`, `paste0`, `sprintf` o `str_c` contiene un literal con `SELECT`, `INSERT`, `UPDATE` o `DELETE` y toca una línea agregada, aunque la llamada ocupe varias líneas. Es una heurística: puede avisar sobre SQL constante o no detectar SQL construido de otra forma.
+- **Avisa sin bloquear** si una línea agregada llama a `dbGetQuery` o `dbExecute` en una ruta que coincide con `rutas_pantallas`.
+
+El chequeo toma archivos `.R` y `.Rmd` agregados, modificados o renombrados (con la ruta nueva), también con extensión en minúscula. Omite los borrados y queda en verde si no hay archivos R para revisar. El resumen de la corrida reúne los errores y avisos, aunque GitHub limite cuántas anotaciones muestra.
+
 ## Versionar al llegar a `master`
 
 Elegí **un solo** workflow por repo:

@@ -72,6 +72,8 @@ No hay linter ni CI todavía. Antes de proponer un cambio:
 
 Para trabajar sobre `.github/ISSUE_TEMPLATE/**` seguí también [issue-forms.instructions.md](.github/instructions/issue-forms.instructions.md).
 
+Para el [chequeo reutilizable de R](.github/workflows/chequeo-r-en-pr.yml), validá también los resultados en GitHub Actions desde un PR de prueba de un repo consumidor. El [README](README.md#chequear-archivos-r-en-un-pr) documenta el llamador sin filtros de rutas, los inputs, el nombre exacto del check y qué bloquea o avisa.
+
 ## Skills del plugin
 
 Usá las skills del plugin para crear, trabajar y cerrar issues. Las instrucciones específicas de este repo están en [repo.instructions.md](.github/instructions/repo.instructions.md).

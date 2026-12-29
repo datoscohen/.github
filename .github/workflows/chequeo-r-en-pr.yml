@@ -1,0 +1,398 @@
+name: Chequeo R en PR
+
+on:
+  workflow_call:
+    inputs:
+      version_r:
+        description: Versión de R para ejecutar el chequeo.
+        type: string
+        default: '4.6.0'
+      rutas_pantallas:
+        description: Globs de rutas de pantallas, separados por coma.
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  chequeo-r:
+    name: Chequeo R
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verificar el evento
+        shell: bash
+        env:
+          EVENTO: ${{ github.event_name }}
+        run: |
+          if [[ "$EVENTO" != pull_request ]]; then
+            echo "::error::Este workflow se debe llamar desde un pull_request."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          path: pr-source
+
+      - name: Identificar los archivos y las líneas cambiadas
+        id: cambios
+        working-directory: pr-source
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUTAS_PANTALLAS: ${{ inputs.rutas_pantallas }}
+        run: |
+          python3 -I - <<'PY'
+          import csv
+          import fnmatch
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+
+          head = os.environ["HEAD_SHA"]
+          base = git("merge-base", os.environ["BASE_SHA"], head).decode().strip()
+          cambios = iter(git("diff", "--name-status", "-z", "-M", "--diff-filter=AMRT",
+                             base, head, "--").rstrip(b"\0").split(b"\0"))
+          globs = [glob.strip().casefold() for glob in os.environ["RUTAS_PANTALLAS"].split(",")
+                   if glob.strip()]
+          carpeta = Path(os.environ["RUNNER_TEMP"]) / "chequeo-r"
+          carpeta.mkdir()
+          cantidad = 0
+          with (carpeta / "archivos.tsv").open("w", encoding="utf-8", newline="") as manifiesto:
+              filas = csv.writer(manifiesto, delimiter="\t", quoting=csv.QUOTE_ALL)
+              for estado in filter(None, cambios):
+                  anterior = next(cambios).decode("utf-8")
+                  ruta = next(cambios).decode("utf-8") if estado.startswith(b"R") else anterior
+                  if Path(ruta).suffix.lower() not in {".r", ".rmd"}:
+                      continue
+                  cantidad += 1
+                  pantalla = any(fnmatch.fnmatchcase(ruta.casefold(), glob) for glob in globs)
+                  archivo = Path(ruta)
+                  error = ""
+                  rangos = []
+                  if archivo.is_symlink() or not archivo.is_file():
+                      error = "No es un archivo regular."
+                  else:
+                      contenido = archivo.read_bytes()
+                      try:
+                          contenido.decode("utf-8")
+                          if b"\0" in contenido:
+                              error = "El archivo contiene bytes nulos."
+                      except UnicodeDecodeError:
+                          error = "El archivo no es UTF-8 válido."
+                      if not error:
+                          (carpeta / str(cantidad)).write_bytes(contenido)
+                          if estado == b"A":
+                              rangos = [(1, contenido.count(b"\n") + 1)]
+                          elif ruta != anterior or estado in (b"M", b"T"):
+                              diff = git("diff", "--no-ext-diff", "--no-textconv", "--no-color",
+                                         "--text", "-U0", f"{base}:{anterior}", f"{head}:{ruta}", "--")
+                              for inicio, largo in re.findall(rb"(?m)^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", diff):
+                                  if largo != b"0":
+                                      rangos.append((int(inicio), int(largo or b"1")))
+                  filas.writerow([ruta, cantidad, int(pantalla),
+                                  ",".join(f"{inicio}:{inicio + largo - 1}" for inicio, largo in rangos),
+                                  error])
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as salida:
+              print(f"hay_archivos={'true' if cantidad else 'false'}", file=salida)
+          if not cantidad:
+              mensaje = "No hay archivos R ni Rmd cambiados."
+              print(mensaje)
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as resumen:
+                  print(mensaje, file=resumen)
+          PY
+
+      - name: Preparar R
+        if: steps.cambios.outputs.hay_archivos == 'true'
+        uses: r-lib/actions/setup-r@v2
+        with:
+          r-version: ${{ inputs.version_r }}
+          use-public-rspm: true
+
+      - name: Instalar las dependencias del chequeo
+        if: steps.cambios.outputs.hay_archivos == 'true'
+        uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          working-directory: ${{ runner.temp }}/chequeo-r
+          packages: any::styler@1.10.2, any::purrr, any::roxygen2@7.2.3, any::knitr@1.45
+          dependencies: '"hard"'
+          cache: 'false'
+          install-pandoc: 'false'
+          install-quarto: 'false'
+
+      - name: Revisar parseo, estilo y SQL
+        id: revision
+        if: steps.cambios.outputs.hay_archivos == 'true'
+        working-directory: ${{ runner.temp }}/chequeo-r
+        shell: Rscript --vanilla {0}
+        run: |
+          cat(R.version.string, "\n")
+          stopifnot(getRversion() >= "4.6.0", packageVersion("styler") == "1.10.2")
+          cat("styler", as.character(packageVersion("styler")), "\n")
+          library(styler)
+          library(purrr)
+
+          styler_con_subreglas <- function(space = NULL,
+                                           line_break = NULL,
+                                           indention = NULL,
+                                           token = NULL) {
+            eleccion <- as.list(environment())
+            transformers <- tidyverse_style(start_comments_with_one_space = TRUE)
+            reglas <- c("space", "line_break", "indention", "token")
+            subreglas <- map(reglas, ~ names(pluck(tidyverse_style(), .x)))
+            for (i in seq_along(reglas)) {
+              regla <- reglas[[i]]
+              transformers[[regla]][setdiff(subreglas[[i]], eleccion[[regla]])] <- NULL
+            }
+            transformers
+          }
+
+          espacios <- c(
+            "remove_space_before_closing_paren", "remove_space_before_opening_paren",
+            "add_space_after_for_if_while", "remove_space_before_comma",
+            "style_space_around_math_token", "style_space_around_tilde",
+            "remove_space_after_opening_paren", "remove_space_after_excl",
+            "set_space_after_bang_bang", "remove_space_before_dollar",
+            "remove_space_after_fun_dec", "remove_space_around_colons",
+            "set_space_in_curly_curly", "remove_space_after_unary_pm_nested"
+          )
+          saltos_de_linea <- c(
+            "set_line_break_around_curly_curly",
+            "set_line_break_around_comma_and_or",
+            "remove_line_break_before_round_closing_after_curly",
+            "style_line_break_around_curly",
+            "set_line_break_before_closing_call",
+            "set_line_break_after_opening_if_call_is_multi_line",
+            "remove_line_break_in_fun_call",
+            "add_line_break_after_pipe",
+            "set_line_break_after_ggplot2_plus"
+          )
+          indentacion <- c(
+            "indent_braces", "indent_op", "indent_without_paren",
+            "update_indention_ref_fun_dec", "unindent_fun_dec"
+          )
+          custom_style <- styler_con_subreglas(
+            space = espacios,
+            line_break = saltos_de_linea,
+            indention = indentacion,
+            token = "wrap_if_else_while_for_fun_multi_line_in_curly"
+          )
+
+          resumen <- Sys.getenv("GITHUB_STEP_SUMMARY")
+          writeLines("## Chequeo R", resumen)
+          html <- function(texto) {
+            texto <- gsub("&", "&amp;", texto, fixed = TRUE)
+            texto <- gsub("<", "&lt;", texto, fixed = TRUE)
+            gsub(">", "&gt;", texto, fixed = TRUE)
+          }
+          escapar <- function(texto, propiedad = FALSE) {
+            texto <- gsub("%", "%25", texto, fixed = TRUE)
+            texto <- gsub("\r", "%0D", texto, fixed = TRUE)
+            texto <- gsub("\n", "%0A", texto, fixed = TRUE)
+            if (propiedad) {
+              texto <- gsub(":", "%3A", texto, fixed = TRUE)
+              texto <- gsub(",", "%2C", texto, fixed = TRUE)
+            }
+            texto
+          }
+          bloquea <- FALSE
+          informar <- function(tipo, archivo, linea, mensaje, detalle = character()) {
+            if (tipo == "error") bloquea <<- TRUE
+            ubicacion <- paste0(archivo, if (!is.na(linea)) paste0(":", linea))
+            anotacion <- paste0("::", tipo, " file=", escapar(archivo, TRUE),
+                               if (!is.na(linea)) paste0(",line=", linea),
+                               "::", escapar(mensaje))
+            cat(anotacion, "\n", sep = "")
+            if (length(detalle)) cat(paste0("  ", detalle), sep = "\n")
+            cat("<pre>", html(paste0(ubicacion, ": ", mensaje)),
+                if (length(detalle)) paste0("\n", paste(html(detalle), collapse = "\n")),
+                "</pre>\n\n", sep = "", file = resumen, append = TRUE)
+          }
+
+          grupos_r <- function(lineas) {
+            inicio <- 0L
+            cerca <- ""
+            es_r <- FALSE
+            grupos <- list()
+            prefijos <- sub("^((?:[ \t]*>[ \t]?)*)[^\\n]*$", "\\1", lineas, perl = TRUE)
+            profundidad <- nchar(gsub("[^>]", "", prefijos))
+            agregar <- function(fin) {
+              if (es_r && fin > inicio) {
+                grupos[[length(grupos) + 1L]] <<- list(
+                  filas = seq.int(inicio + 1L, fin), prefijo = prefijos[[inicio]],
+                  comillas = profundidad[[inicio]]
+                )
+              }
+            }
+            for (i in seq_along(lineas)) {
+              if (nzchar(cerca) && profundidad[[i]] < profundidad[[inicio]]) {
+                agregar(i - 1L)
+                cerca <- ""
+              }
+              texto <- trimws(substring(lineas[[i]], nchar(prefijos[[i]]) + 1L))
+              if (!nzchar(cerca)) {
+                cerca <- regmatches(texto, regexpr("^(`{3,}|~{3,})", texto))
+                if (!length(cerca)) {
+                  cerca <- ""
+                  next
+                }
+                encabezado <- trimws(substring(texto, nchar(cerca) + 1L))
+                es_r <- grepl("^\\{r([[:space:],}]|$)", encabezado)
+                inicio <- i
+              } else if (profundidad[[i]] == profundidad[[inicio]] &&
+                         grepl(paste0("^", cerca, substr(cerca, 1L, 1L), "*$"), texto)) {
+                agregar(i - 1L)
+                cerca <- ""
+              }
+            }
+            if (nzchar(cerca)) agregar(length(lineas))
+            grupos
+          }
+
+          revisar_sql <- function(parseado, archivo, rangos, pantalla) {
+            datos <- utils::getParseData(parseado)
+            if (is.null(datos) || !length(rangos)) return(invisible(NULL))
+            fuente <- datos
+            fuente$text <- NULL
+            toca <- function(inicio, fin) {
+              any(vapply(rangos, function(rango) {
+                inicio <= rango[[2L]] && fin >= rango[[1L]]
+              }, logical(1)))
+            }
+            funciones <- which(datos$token == "SYMBOL_FUNCTION_CALL")
+            for (i in funciones) {
+              nombre <- gsub("`", "", datos$text[[i]], fixed = TRUE)
+              linea <- datos$line1[[i]]
+              if (pantalla && nombre %in% c("dbGetQuery", "dbExecute") && toca(linea, linea)) {
+                informar("warning", archivo, linea, paste0("Llamada a ", nombre, " en una pantalla."))
+              }
+              if (!nombre %in% c("glue", "paste", "paste0", "sprintf", "str_c")) next
+              funcion <- match(datos$parent[[i]], datos$id)
+              if (is.na(funcion)) next
+              llamada <- match(datos$parent[[funcion]], datos$id)
+              if (is.na(llamada)) next
+              hijos <- datos$parent == datos$id[[llamada]]
+              if (!any(hijos & datos$token == "'('")) next
+              if (!toca(datos$line1[[llamada]], datos$line2[[llamada]])) next
+              dentro <- datos$line1 > datos$line1[[llamada]] |
+                (datos$line1 == datos$line1[[llamada]] & datos$col1 >= datos$col1[[llamada]])
+              dentro <- dentro & (datos$line2 < datos$line2[[llamada]] |
+                (datos$line2 == datos$line2[[llamada]] & datos$col2 <= datos$col2[[llamada]]))
+              ids <- datos$id[dentro & datos$token == "STR_CONST"]
+              if (!length(ids)) next
+              literales <- utils::getParseText(fuente, ids)
+              if (any(grepl("\\b(SELECT|INSERT|UPDATE|DELETE)\\b", literales, ignore.case = TRUE))) {
+                informar("warning", archivo, linea, paste0("Posible SQL armado con ", nombre, "."))
+              }
+            }
+          }
+
+          mostrar_diff <- function(archivo, antes, despues) {
+            original <- tempfile()
+            formateado <- tempfile()
+            on.exit(unlink(c(original, formateado)))
+            writeLines(antes, original, useBytes = TRUE)
+            writeLines(despues, formateado, useBytes = TRUE)
+            diff <- suppressWarnings(system2("diff", c("-u", "--label", shQuote(paste0("a/", archivo)),
+                "--label", shQuote(paste0("b/", archivo)), shQuote(original), shQuote(formateado)),
+                stdout = TRUE, stderr = TRUE))
+            if (!identical(attr(diff, "status"), 1L)) stop("No se pudo generar el diff de estilo.")
+            informar("error", archivo, NA_integer_, "No cumple custom_style.", diff)
+          }
+
+          revisar <- function(ruta, copia, pantalla, rangos, error) {
+            if (nzchar(error)) {
+              informar("error", ruta, NA_integer_, error)
+              return(invisible(NULL))
+            }
+            lineas <- readLines(copia, encoding = "UTF-8", warn = FALSE)
+            grupos <- if (grepl("\\.rmd$", ruta, ignore.case = TRUE)) {
+              grupos_r(lineas)
+            } else {
+              list(list(filas = seq_along(lineas), prefijo = "", comillas = 0L))
+            }
+            codigo_grupo <- function(grupo) {
+              codigo <- lineas[grupo$filas]
+              if (grupo$comillas > 0L) {
+                codigo <- sub(paste0("^(?:[ \t]*>[ \t]?){", grupo$comillas, "}"), "", codigo, perl = TRUE)
+              }
+              codigo
+            }
+            cambios <- vector("list", length(grupos))
+            parsea <- TRUE
+            for (i in seq_along(grupos)) {
+              filas <- grupos[[i]]$filas
+              if (!length(filas)) next
+              codigo <- codigo_grupo(grupos[[i]])
+              relleno <- c(rep("", filas[[1L]] - 1L), codigo)
+              parseado <- tryCatch(
+                parse(text = relleno, keep.source = TRUE, srcfile = srcfilecopy("<entrada>", relleno)),
+                error = function(e) {
+                  mensaje <- conditionMessage(e)
+                  detalle <- strsplit(mensaje, "\n", fixed = TRUE)[[1L]]
+                  linea <- if (grepl("^<entrada>:[0-9]+:", detalle[[1L]])) {
+                    min(tail(filas, 1L), as.integer(sub("^<entrada>:([0-9]+):.*", "\\1", detalle[[1L]])))
+                  } else {
+                    filas[[1L]]
+                  }
+                  informar("error", ruta, linea, "Error de sintaxis.", detalle)
+                  NULL
+                }
+              )
+              if (is.null(parseado)) {
+                parsea <- FALSE
+              } else {
+                revisar_sql(parseado, ruta, rangos, pantalla)
+              }
+            }
+            if (!parsea) return(invisible(NULL))
+            for (i in seq_along(grupos)) {
+              grupo <- grupos[[i]]
+              if (!length(grupo$filas)) next
+              codigo <- codigo_grupo(grupo)
+              # El procesamiento de ejemplos roxygen puede cargar código.
+              estilo <- as.character(style_text(codigo, transformers = custom_style, include_roxygen_examples = FALSE))
+              if (!identical(codigo, estilo)) cambios[i] <- list(paste0(grupo$prefijo, estilo, recycle0 = TRUE))
+            }
+            if (any(!vapply(cambios, is.null, logical(1)))) {
+              despues <- lineas
+              for (i in rev(seq_along(grupos))) {
+                if (is.null(cambios[[i]])) next
+                filas <- grupos[[i]]$filas
+                despues <- c(head(despues, filas[[1L]] - 1L), cambios[[i]], despues[seq_along(despues) > tail(filas, 1L)])
+              }
+              mostrar_diff(ruta, lineas, despues)
+            }
+          }
+
+          archivos <- read.delim("archivos.tsv", header = FALSE, colClasses = "character",
+                                col.names = c("ruta", "copia", "pantalla", "rangos", "error"),
+                                na.strings = NULL, fileEncoding = "UTF-8", comment.char = "")
+          for (i in seq_len(nrow(archivos))) {
+            fila <- archivos[i, ]
+            rangos <- lapply(strsplit(fila$rangos, ",", fixed = TRUE)[[1L]], function(rango) {
+              as.integer(strsplit(rango, ":", fixed = TRUE)[[1L]])
+            })
+            tryCatch(
+              revisar(fila$ruta, fila$copia, fila$pantalla == "1", rangos, fila$error),
+              error = function(e) informar("error", fila$ruta, NA_integer_,
+                                            "No se pudo completar el chequeo.", conditionMessage(e))
+            )
+          }
+          resultado <- if (bloquea) "Se encontraron errores." else "No se encontraron errores bloqueantes."
+          cat(sprintf("%d archivo(s). %s\n", nrow(archivos), resultado), file = resumen, append = TRUE)
+          quit(status = as.integer(bloquea))
+
+      - name: Informar si el chequeo no pudo correr
+        if: failure() && steps.revision.outcome == 'skipped'
+        shell: bash
+        run: |
+          echo 'No se pudo iniciar el chequeo. Revisá el error en los pasos previos del log.' >> "$GITHUB_STEP_SUMMARY"
